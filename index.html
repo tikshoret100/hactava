@@ -8,7 +8,7 @@ main{max-width:640px;margin:auto;padding:16px;min-height:100vh;background:var(--
 h1{font-size:1.6rem;margin:.3em 0 .8em;border-bottom:2px solid var(--line)}
 button,input{font:inherit;color:inherit;border-radius:8px;border:2px solid var(--line);padding:9px 12px;background:#fff}
 button{cursor:pointer}button.go{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
-input{width:100%;min-width:0}input[type=checkbox]{width:22px;height:22px}
+textarea{width:100%;font:inherit;border:2px solid #62c4ea;border-radius:14px;padding:9px}input{width:100%;min-width:0}input[type=checkbox]{width:22px;height:22px}
 .row{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .grow{flex:1;min-width:120px}.bad{color:var(--red)}.ok{color:var(--green)}
 .score{font-size:4rem;color:var(--red);text-align:center;font-weight:600}
@@ -25,31 +25,75 @@ input{border-color:#62c4ea;border-radius:14px}
 .deco{position:fixed;font-size:3rem;font-weight:600;opacity:.75;pointer-events:none;user-select:none}
 .row.new{background:#fff1b8;border-radius:14px;padding:8px}.row small{width:100%}.tile{font-size:1.5rem;min-width:52px}.big{font-size:2rem;text-align:center;letter-spacing:3px}
 </style></head><body><main id="app"></main>
-<script>
+<script type="module">
+import{initializeApp}from'https://www.gstatic.com/firebasejs/13.0.0/firebase-app.js';
+import{initializeFirestore,persistentLocalCache,doc,setDoc,onSnapshot,deleteField}from'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 const KEY='dictation-v1',app=document.getElementById('app');
 // כל השמירה עוברת דרך load ו-save, כדי לחבר ענן בהמשך
-function load(){try{return JSON.parse(localStorage.getItem(KEY))||{users:[]}}catch(e){return{users:[]}}}
-let db=load(),user,dict,draft,quiz;
-function save(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){alert('השמירה נכשלה בדפדפן הזה')}}
+let db={users:[]},user,dict,draft,quiz,view,ref,synced={};
+const app_=initializeApp({apiKey:"AIzaSyBUmEpIYErWRDq3UFzDczXvqTIXr1p-lbQ",authDomain:"hactava.firebaseapp.com",projectId:"hactava",storageBucket:"hactava.firebasestorage.app",messagingSenderId:"604740015325",appId:"1:604740015325:web:5e67c139dfadb600e47734"});
+const store=initializeFirestore(app_,{localCache:persistentLocalCache()});
+const local=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+const keepLocal=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+// כל משתמש וכל הכתבה נשמרים בשדה נפרד, כדי שמכשיר אחד לא ידרוס שינויים של אחר
+function flat(){const f={};for(const u of db.users){f['u_'+u.id]={id:u.id,name:u.name};for(const d of u.dicts)f[`d_${u.id}_${d.id}`]=d}return f}
+function unflat(f){const byId=(a,b)=>a.id<b.id?-1:1;
+ return Object.keys(f).filter(k=>k.startsWith('u_')).map(k=>({...f[k],dicts:Object.keys(f).filter(x=>x.startsWith(`d_${f[k].id}_`)).map(x=>f[x]).sort(byId).reverse()})).sort(byId)}
+function save(){
+ if(!ref)return keepLocal('dictation-v1',JSON.stringify(db));
+ const now=flat(),ch={};
+ for(const k in now)if(JSON.stringify(now[k])!==synced[k])ch[k]=now[k];
+ for(const k in synced)if(!(k in now))ch[k]=deleteField();
+ remember();if(!Object.keys(ch).length)return;
+ setDoc(ref,ch,{mergeFields:Object.keys(ch)}).catch(()=>alert('השמירה בענן נכשלה'));
+}
+function remember(){synced={};const f=flat();for(const k in f)synced[k]=JSON.stringify(f[k])}
+// העברה חד-פעמית של מה שנשמר במכשיר לפני החיבור לענן
+function migrate(){
+ if(local('migrated'))return;
+ let old;try{old=JSON.parse(local('dictation-v1'))}catch(e){}
+ for(const u of old?.users||[])if(!db.users.some(x=>x.id===u.id))db.users.push(u);
+ save();keepLocal('migrated','1');
+}
+function connect(code){
+ ref=doc(store,'families',code);screen('טוען…');view='load';
+ const stop=onSnapshot(ref,{includeMetadataChanges:true},snap=>{
+  if(snap.metadata.fromCache&&!snap.exists()&&navigator.onLine)return;
+  db={users:unflat(snap.data()||{})};remember();
+  user=user&&(db.users.find(u=>u.id===user.id)||user);
+  dict=dict&&(user?.dicts.find(d=>d.id===dict.id)||dict);
+  if(!snap.metadata.fromCache)migrate();
+  if(view==='list')list();else if(view==='home'||view==='load')home();
+ },()=>{stop();screen('אין גישה לענן',el('p',{textContent:'צריך לבדוק את כללי ההרשאה ב-Firebase ואז לטעון את הדף מחדש.'}))});
+}
+function login(){
+ const code=el('input',{placeholder:'לפחות 8 תווים',dir:'auto'});
+ screen('קוד משפחתי',el('p',{textContent:'מקלידים את אותו קוד בכל המכשירים.'}),code,
+  row(btn('כניסה',()=>{const c=code.value.trim().toLowerCase();if(c.length>=8&&!c.includes('/')){keepLocal('family-code',c);connect(c)}},'go'),
+   btn('בינתיים בלי ענן',()=>{try{db=JSON.parse(local('dictation-v1'))||db}catch(e){}home()})));
+}
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const isHe=s=>/[\u0590-\u05ff]/.test(s);
 function el(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids.filter(k=>k!=null));return e}
 const btn=(t,fn,c='')=>el('button',{type:'button',textContent:t,onclick:fn,className:c});
 const row=(...k)=>el('div',{className:'row'},...k);
-const screen=(title,...k)=>{app.replaceChildren(el('h1',{textContent:title,dir:'auto'}),...k);scrollTo(0,0)};
+const screen=(title,...k)=>{view=null;app.replaceChildren(el('h1',{textContent:title,dir:'auto'}),...k);scrollTo(0,0)};
 function delBtn(fn){const b=btn('מחיקה',()=>{if(b.dataset.sure)fn();else{b.dataset.sure=1;b.textContent='בטוח? לחיצה נוספת'}});return b}
 
 function home(){
  const name=el('input',{placeholder:'שם חדש',className:'grow'});
  screen('מי מתרגל היום?',
   ...db.users.map(u=>row(el('button',{textContent:u.name,className:'grow go',onclick:()=>{user=u;list()}}),delBtn(()=>{db.users=db.users.filter(x=>x!==u);save();home()}))),
-  row(name,btn('הוספת משתמש',()=>{if(name.value.trim()){db.users.push({id:uid(),name:name.value.trim(),dicts:[]});save();home()}})));
+  row(name,btn('הוספת משתמש',()=>{if(name.value.trim()){db.users.push({id:uid(),name:name.value.trim(),dicts:[]});save();home()}})),
+  row(btn('החלפת קוד משפחתי',()=>{keepLocal('family-code','');location.reload()})));
+ view='home';
 }
 function list(){
  screen('ההכתבות של '+user.name,
-  row(btn('הכתבה חדשה',()=>edit(),'go'),btn('החלפת משתמש',home)),
-  ...user.dicts.map(d=>row(el('span',{className:'grow',textContent:`${d.name} (${d.words.length} מילים)`+(d.last!=null?`, ציון אחרון: ${d.last}`:'')}),
+  row(btn('הכתבה חדשה',()=>edit(),'go'),btn('פעלים חריגים',()=>edit(null,true),'go'),btn('החלפת משתמש',home)),
+  ...user.dicts.map(d=>row(el('span',{className:'grow',textContent:`${d.name} (${d.words.length} ${d.verbs?'פעלים':'מילים'})`+(d.last!=null?`, ציון אחרון: ${d.last}`:'')}),
    btn('תרגול',()=>{dict=d;pick()},'go'),btn('עריכה',()=>edit(d)),delBtn(()=>{user.dicts=user.dicts.filter(x=>x!==d);save();list()}))));
+ view='list';
 }
 async function json(url,opt){const r=await fetch(url,opt);if(!r.ok)throw 0;return r.json()}
 // פעלים חריגים: בסיס|עבר|שם פועל|עבר בעברית
@@ -77,21 +121,61 @@ async function suggestions(w){
  if(f&&+f.slice(2)>0.3)return[];
  return near.map(x=>x.word).filter(x=>x!==w.toLowerCase());
 }
-function edit(d){
- draft=d?JSON.parse(JSON.stringify(d)):{id:uid(),name:'',words:[]};
+// עבר של פעלים: מהרשימה, ואם לא נמצא אז בתוספת ed
+const MORE=Object.fromEntries('be:was/were,forget:forgot,sell:sold,pay:paid,lose:lost,hold:held,understand:understood,wake:woke,hide:hid,bite:bit,blow:blew,dig:dug,hang:hung,hit:hit,hurt:hurt,let:let,shut:shut,lend:lent,spend:spent,sweep:swept,fight:fought,shake:shook,steal:stole,feed:fed,lead:led,mean:meant,ring:rang,shoot:shot,stop:stopped,plan:planned'.split(',').map(x=>x.split(':')));
+function pastOf(v){const t=v.toLowerCase().trim(),k=VERBS.find(x=>x[0]===t);return k?k[1]:MORE[t]||(/e$/.test(t)?t+'d':/[^aeiou]y$/.test(t)?t.slice(0,-1)+'ied':t+'ed')}
+async function fill(w){
+ try{
+  if(!w.en){w.en=(await translate(w.he)).toLowerCase().replace(/^to /,'')}
+  if(draft.verbs&&!w.past)w.past=pastOf(w.en);
+  if(!w.he){const t=w.en.toLowerCase();w.he=await translate(draft.verbs&&!VERBS.some(x=>x[0]===t)?'to '+t:w.en)}
+  return true;
+ }catch(e){if(draft.verbs&&w.en&&!w.past)w.past=pastOf(w.en);return false}
+}
+// שורה מרשימה שהודבקה, אפשר עם תרגום: dog - כלב
+function parse(text){
+ return text.split('\n').flatMap(l=>draft.verbs||isHe(l)?[l]:l.split(/[,;]/)).map(l=>{
+  l=l.replace(/^\s*\d+[.)]?\s*/,'').trim();
+  const he=(l.match(/[\u0590-\u05ff].*$/)||[''])[0].trim(),eng=l.slice(0,l.length-he.length).replace(/[^a-z' \/,-]/gi,' ').replace(/[\s,\/-]+$/,'').trim();
+  if(!draft.verbs)return{en:eng,he};
+  const [en='',...past]=eng.split(/\s*[-,]\s*|\s+/).filter(Boolean);return{en,past:past.join('/'),he};
+ }).filter(w=>w.en||w.he);
+}
+async function readImage(file){
+ if(!window.Tesseract)await new Promise((ok,no)=>document.head.append(el('script',{src:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js',onload:ok,onerror:no})));
+ const worker=await Tesseract.createWorker('eng'),r=await worker.recognize(file);await worker.terminate();
+ return r.data.text.split('\n').map(l=>l.replace(/[^a-z' -]/gi,' ').replace(/\s+/g,' ').replace(/^[ '-]+|[ '-]+$/g,'')).filter(l=>l.length>1).join('\n');
+}
+function edit(d,verbs){
+ draft=d?JSON.parse(JSON.stringify(d)):{id:uid(),name:'',words:[],verbs:!!verbs};
  const name=el('input',{placeholder:'שם ההכתבה',value:draft.name,oninput:()=>draft.name=name.value});
  const word=el('input',{placeholder:'מילה בעברית או באנגלית',className:'grow',dir:'auto',onkeydown:e=>{if(e.key==='Enter')add()}});
  const note=el('div'),words=el('div');
  function paint(){words.replaceChildren(...draft.words.map((w,i)=>{
   const en=el('input',{value:w.en,dir:'ltr',placeholder:'English',oninput:()=>w.en=en.value});
   const he=el('input',{value:w.he,placeholder:'עברית',oninput:()=>w.he=he.value});
-  const r=row(el('span',{className:'grow'},en),el('span',{className:'grow'},he),btn('✕',()=>{draft.words.splice(i,1);paint()}),w.isNew?el('small',{textContent:'וודאו שהתרגום מדויק'}):null);if(w.isNew)r.classList.add('new');return r}))}
+  const past=draft.verbs?el('input',{value:w.past||'',dir:'ltr',placeholder:'past',oninput:()=>w.past=past.value}):null;
+  const fix=(w.sug||[]).map(x=>btn(x,()=>{const old=w.en;w.en=x;delete w.sug;if(draft.verbs)w.past=pastOf(x);w.he='';fill(w).then(paint);paint()}));
+  const r=row(el('span',{className:'grow'},en),past&&el('span',{className:'grow'},past),el('span',{className:'grow'},he),btn('✕',()=>{draft.words.splice(i,1);paint()}),
+   w.isNew?el('small',{textContent:'וודאו שהתרגום מדויק'}):null,fix.length?el('small',{},'אולי התכוונת: ',...fix):null);
+  if(w.isNew)r.classList.add('new');return r}))}
+ const fresh=list=>{draft.words.forEach(x=>delete x.isNew);list.forEach(x=>x.isNew=true);draft.words.unshift(...list);paint()};
  async function put(text){
   const w=isHe(text)?{he:text,en:''}:{en:text,he:''};
-  draft.words.forEach(x=>delete x.isNew);w.isNew=true;draft.words.unshift(w);paint();note.textContent='מתרגם…';
-  try{const t=await translate(text);if(isHe(text))w.en=w.en||t.toLowerCase();else w.he=w.he||t;note.textContent='כדאי לבדוק את התרגום. אפשר לכתוב כמה תשובות עם פסיק.'}
-  catch(e){note.textContent='התרגום האוטומטי לא זמין כרגע, אפשר להשלים ידנית.'}
+  fresh([w]);note.textContent='מתרגם…';
+  note.textContent=await fill(w)?'אפשר לכתוב כמה תשובות עם פסיק.':'התרגום האוטומטי לא זמין כרגע, אפשר להשלים ידנית.';
   paint();
+ }
+ const area=el('textarea',{rows:5,dir:'auto',placeholder:draft.verbs?'כל פועל בשורה, למשל: go went ללכת (מספיק גם go)':'כל מילה בשורה, אפשר גם: dog - כלב'});
+ const file=el('input',{type:'file',accept:'image/*',onchange:async()=>{if(!file.files[0])return;note.textContent='קורא את התמונה… זה יכול לקחת קצת זמן';
+  try{area.value=await readImage(file.files[0]);note.textContent='בדקו את המילים בחלון, מחקו מה שמיותר ולחצו "הוספת הרשימה".'}catch(e){note.textContent='לא הצלחתי לקרוא את התמונה.'}file.value=''}});
+ async function bulk(){
+  const items=parse(area.value);if(!items.length)return;area.value='';fresh(items);
+  for(let i=0;i<items.length;i+=4){note.textContent=`מתרגם… ${i}/${items.length}`;
+   await Promise.all(items.slice(i,i+4).map(async w=>{
+    if(w.en&&!fromTable(w.en))try{const sg=await suggestions(w.en);if(sg.length)w.sug=sg.slice(0,3)}catch(e){}
+    await fill(w)}));paint()}
+  note.textContent='הרשימה נוספה. כדאי לעבור על התרגום.';
  }
  async function add(){
   const text=word.value.trim();if(!text)return;word.value='';note.replaceChildren();
@@ -100,11 +184,11 @@ function edit(d){
   note.replaceChildren(row(el('span',{textContent:`אולי יש שגיאת כתיב ב-"${text}". למה התכוונת?`}),
    ...[...s,text].map(x=>btn(x===text?`להשאיר ${x}`:x,()=>{note.replaceChildren();put(x)}))));
  }
- screen(d?'עריכת הכתבה':'הכתבה חדשה',name,row(word,btn('הוספה',add)),note,words,
+ screen(d?'עריכת הכתבה':'הכתבה חדשה',name,row(word,btn('הוספה',add)),el('p',{textContent:'או רשימה שלמה (מודבקת או מתמונה):'}),area,row(btn('הוספת הרשימה',bulk),el('label',{className:'grow'},'📷 ',file)),note,words,
   row(btn('שמירה',()=>{
    draft.words=draft.words.filter(w=>w.en.trim()||w.he.trim());
-   if(!draft.words.length||draft.words.some(w=>!w.en.trim()||!w.he.trim())){note.textContent='צריך לפחות מילה אחת, ובכל מילה גם אנגלית וגם עברית.';paint();return}
-   draft.words.forEach(x=>delete x.isNew);draft.name=draft.name.trim()||'הכתבה '+new Date().toLocaleDateString('he-IL');
+   if(!draft.words.length||draft.words.some(w=>!w.en.trim()||!w.he.trim()||draft.verbs&&!w.past?.trim())){note.textContent='צריך לפחות מילה אחת, ובכל מילה למלא את כל התאים.';paint();return}
+   draft.words.forEach(x=>{delete x.isNew;delete x.sug});draft.name=draft.name.trim()||'הכתבה '+new Date().toLocaleDateString('he-IL');
    const i=user.dicts.findIndex(x=>x.id===draft.id);if(i<0)user.dicts.unshift(draft);else user.dicts[i]=draft;
    save();list()},'go'),btn('ביטול',list)));
  paint();
@@ -113,7 +197,7 @@ function pick(){
  const boxes=dict.words.map(()=>el('input',{type:'checkbox',checked:true}));
  screen(dict.name,el('p',{textContent:'אילו מילים לתרגל?'}),
   row(btn('לסמן הכול',()=>boxes.forEach(b=>b.checked=true)),btn('לנקות',()=>boxes.forEach(b=>b.checked=false))),
-  ...dict.words.map((w,i)=>el('label',{className:'row'},boxes[i],el('bdi',{textContent:w.en}),el('span',{textContent:w.he}))),
+  ...dict.words.map((w,i)=>el('label',{className:'row'},boxes[i],el('bdi',{textContent:dict.verbs?`${w.en}, ${w.past}`:w.en}),el('span',{textContent:w.he}))),
   row(btn('להתחיל',()=>{const w=dict.words.filter((_,i)=>boxes[i].checked);if(w.length)start(w)},'go'),btn('חזרה',list)),
   el('p',{textContent:'או לשחק:'}),row(...[['🧩 זוגות',pairs],['✏️ אותיות חסרות',w=>spell(w,'missing')],['🔀 בלגן אותיות',w=>spell(w,'scramble')]].map(([t,f])=>btn(t,()=>{const w=dict.words.filter((_,i)=>boxes[i].checked);if(w.length)f(shuffle(w))}))));
 }
@@ -130,20 +214,27 @@ function fixLang(input,toEn){
   else note.textContent=toEn?'להחליף את המקלדת לאנגלית':'להחליף את המקלדת לעברית'};
  return note;
 }
+const target=w=>dict.verbs?w.past:w.en;
 function start(words){quiz={q:shuffle(words),i:0,a:[]};ask()}
 function ask(){
  const w=quiz.q[quiz.i],old=quiz.a[quiz.i]||{},off={autocomplete:'off',autocapitalize:'off',spellcheck:false};
- const en=el('input',{...off,dir:'ltr',lang:'en',placeholder:'English',value:old.en||''}),he=el('input',{...off,lang:'he',placeholder:'בעברית',value:old.he||''});
+ const en=el('input',{...off,dir:'ltr',lang:'en',placeholder:dict.verbs?'צורת העבר':'English',value:old.en||''}),he=el('input',{...off,lang:'he',placeholder:'בעברית',value:old.he||''});
  en.setAttribute('autocorrect','off');
  let hint=old.hint;
- const tip=el('p',{dir:'rtl'}),showTip=()=>{tip.textContent=`רמז: האות הראשונה היא ${w.en[0]}, ובמילה יש ${w.en.replace(/[^a-z]/gi,'').length} אותיות`};
+ const tip=el('p',{dir:'rtl'}),showTip=()=>{tip.textContent=`רמז: האות הראשונה היא ${target(w)[0]}, ובמילה יש ${target(w).split(/[,\/]/)[0].replace(/[^a-z]/gi,'').length} אותיות`};
  if(hint)showTip();
  const keep=()=>quiz.a[quiz.i]={w,en:en.value,he:he.value,hint};
- const next=()=>{keep();++quiz.i<quiz.q.length?ask():grade()};
+ const go=()=>{keep();++quiz.i<quiz.q.length?ask():grade()};
+ const warn=el('div'),next=()=>{
+  const miss=[!en.value.trim()&&'באנגלית',!he.value.trim()&&'בעברית'].filter(Boolean);
+  if(!miss.length)return go();
+  warn.replaceChildren(row(el('b',{className:'grow bad',textContent:`עוד לא כתבת ${miss.join(' וגם ')}. בטוח להתקדם?`}),
+   btn('להשלים',()=>{warn.replaceChildren();(en.value.trim()?he:en).focus()},'go'),btn('כן, להתקדם',go)));
+ };
  en.onkeydown=e=>{if(e.key==='Enter')he.focus()};he.onkeydown=e=>{if(e.key==='Enter')next()};
  screen(`מילה ${quiz.i+1} מתוך ${quiz.q.length}`,
-  row(btn('🔊 להשמיע',()=>{say(w.en);en.focus()}),btn('🐢 לאט',()=>{say(w.en,.45);en.focus()}),btn('💡 רמז',()=>{hint=true;showTip()})),tip,
-  el('p',{},en,fixLang(en,true)),el('p',{},he,fixLang(he,false)),
+  row(btn('🔊 להשמיע',()=>{say(w.en);en.focus()}),btn('🐢 לאט',()=>{say(w.en,.45);en.focus()}),btn('💡 רמז',()=>{hint=true;showTip()})),tip,dict.verbs?el('p',{className:'big',dir:'ltr',textContent:w.en}):null,
+  el('p',{},en,fixLang(en,true)),el('p',{},he,fixLang(he,false)),warn,
   row(quiz.i?btn('למילה הקודמת',()=>{keep();quiz.i--;ask()}):null,btn(quiz.i+1<quiz.q.length?'המילה הבאה':'סיום',next,'go'),btn('יציאה',list)));
  say(w.en);en.focus();
 }
@@ -180,21 +271,21 @@ function spell(words,mode,i=0){
 }
 const clean=s=>s.toLowerCase().replace(/[\u0591-\u05c7"'׳״.!?]/g,'').replace(/[-־\s]+/g,' ').trim();
 const match=(given,right)=>right.split(/[,\/]/).map(clean).filter(Boolean).includes(clean(given));
-function grade(){quiz.a.forEach(a=>{a.okEn=match(a.en,a.w.en);a.okHe=match(a.he,a.w.he)});results()}
+function grade(){quiz.a.forEach(a=>{a.okEn=match(a.en,target(a.w));a.okHe=match(a.he,a.w.he)});results()}
 function results(){
  const a=quiz.a,score=Math.round(100*a.reduce((s,x)=>s+x.okEn+x.okHe,0)/(2*a.length));
  dict.last=score;save();
  const wrong=a.filter(x=>!x.okEn||!x.okHe).map(x=>x.w);
  const part=(x,k,ok)=>el('div',{className:'grow '+(x[ok]?'ok':'bad')},
   el('bdi',{textContent:(x[ok]?'✓ ':'✗ ')+(x[k]||'(ריק)')}),
-  x[ok]?null:el('div',{},'נכון: ',el('bdi',{textContent:x.w[k]})),
+  x[ok]?null:el('div',{},'נכון: ',el('bdi',{textContent:k==='en'?target(x.w):x.w[k]})),
   x[ok]?null:btn('התשובה שלי נכונה',()=>{x[ok]=true;results()}));
  screen('התוצאות',el('div',{className:'score',dir:'ltr',textContent:score+'/100'}),
-  ...a.map(x=>row(part(x,'en','okEn'),part(x,'he','okHe'),x.hint?el('small',{textContent:'💡 עם רמז'}):null)),
+  ...a.map(x=>row(dict.verbs?el('b',{dir:'ltr',textContent:x.w.en}):null,part(x,'en','okEn'),part(x,'he','okHe'),x.hint?el('small',{textContent:'💡 עם רמז'}):null)),
   row(btn('שוב את כל המבחן',()=>start(a.map(x=>x.w)),'go'),wrong.length?btn('רק המילים שטעיתי בהן',()=>start(wrong),'go'):null,btn('להכתבות שלי',list)));
 }
 [...'ABCDEFGH','⭐','🌈','🎈','📚'].forEach((c,i)=>{const d=el('span',{className:'deco',textContent:c,ariaHidden:'true'});
  const side=i%2?'left':'right';d.style[side]=(1+i%3*4)+'%';d.style.top=(3+Math.floor(i/2)*16)+'%';
  d.style.color=['#e0447c','#2456c9','#18a06a','#e88a00','#7c4dcc'][i%5];d.style.transform=`rotate(${i%2?-15:15}deg)`;document.body.append(d)});
-home();
+local('family-code')?connect(local('family-code')):login();
 </script></body></html>
