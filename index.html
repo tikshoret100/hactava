@@ -50,12 +50,24 @@ function list(){
   ...user.dicts.map(d=>row(el('span',{className:'grow',textContent:`${d.name} (${d.words.length} מילים)`+(d.last!=null?`, ציון אחרון: ${d.last}`:'')}),
    btn('תרגול',()=>{dict=d;pick()},'go'),btn('עריכה',()=>edit(d)),delBtn(()=>{user.dicts=user.dicts.filter(x=>x!==d);save();list()}))));
 }
-async function json(url){const r=await fetch(url);if(!r.ok)throw 0;return r.json()}
+async function json(url,opt){const r=await fetch(url,opt);if(!r.ok)throw 0;return r.json()}
+// פעלים חריגים: בסיס|עבר|שם פועל|עבר בעברית
+const VERBS=`think|thought|לחשוב|חשב;go|went|ללכת|הלך;come|came|לבוא|בא;see|saw|לראות|ראה;eat|ate|לאכול|אכל;drink|drank|לשתות|שתה;sleep|slept|לישון|ישן;run|ran|לרוץ|רץ;swim|swam|לשחות|שחה;sing|sang|לשיר|שר;write|wrote|לכתוב|כתב;read|read|לקרוא|קרא;speak|spoke|לדבר|דיבר;say|said|לומר|אמר;tell|told|לספר|סיפר;make|made|להכין|הכין;do|did|לעשות|עשה;have|had|להיות בעלים של|היה לו;get|got|לקבל|קיבל;give|gave|לתת|נתן;take|took|לקחת|לקח;buy|bought|לקנות|קנה;bring|brought|להביא|הביא;catch|caught|לתפוס|תפס;teach|taught|ללמד|לימד;find|found|למצוא|מצא;know|knew|לדעת|ידע;fly|flew|לעוף|עף;draw|drew|לצייר|צייר;grow|grew|לגדול|גדל;throw|threw|לזרוק|זרק;sit|sat|לשבת|ישב;stand|stood|לעמוד|עמד;meet|met|לפגוש|פגש;feel|felt|להרגיש|הרגיש;leave|left|לעזוב|עזב;keep|kept|לשמור|שמר;begin|began|להתחיל|התחיל;break|broke|לשבור|שבר;choose|chose|לבחור|בחר;drive|drove|לנהוג|נהג;ride|rode|לרכוב|רכב;fall|fell|ליפול|נפל;win|won|לנצח|ניצח;wear|wore|ללבוש|לבש;send|sent|לשלוח|שלח;build|built|לבנות|בנה;hear|heard|לשמוע|שמע;cut|cut|לחתוך|חתך;put|put|לשים|שם`.split(';').map(v=>v.split('|'));
+function fromTable(text){
+ const t=text.toLowerCase().replace(/^to /,'');
+ for(const [base,past,inf,hp] of VERBS){
+  if(t===base)return inf;if(t===past)return hp;
+  if(t===inf)return base;if(t===hp)return past;
+ }
+}
+const get=url=>json(url,{signal:AbortSignal.timeout(5000)});
 async function translate(text){
- const pair=isHe(text)?'he|en':'en|he';
- const j=await json(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${pair}`);
- if(j.responseStatus!=200)throw 0;
- return j.responseData.translatedText.replace(/[\u0591-\u05c7.!?]/g,'').trim();
+ const known=fromTable(text);if(known)return known;
+ const he=isHe(text),sl=he?'iw':'en',tl=he?'en':'iw';
+ let out;
+ try{const j=await get(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=${tl}&dt=t&q=${encodeURIComponent(text)}`);out=j[0].map(x=>x[0]).join('')}
+ catch(e){const j=await get(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${he?'he|en':'en|he'}`);if(j.responseStatus!=200)throw 0;out=j.responseData.translatedText}
+ return out.replace(/[\u0591-\u05c7.!?]/g,'').trim();
 }
 async function suggestions(w){
  if(!/^[a-z]+$/i.test(w))return[];
@@ -82,7 +94,7 @@ function edit(d){
  }
  async function add(){
   const text=word.value.trim();if(!text)return;word.value='';note.replaceChildren();
-  let s=[];if(!isHe(text))try{s=await suggestions(text)}catch(e){}
+  let s=[];if(!isHe(text)&&!fromTable(text))try{s=await suggestions(text)}catch(e){}
   if(!s.length)return put(text);
   note.replaceChildren(row(el('span',{textContent:`אולי יש שגיאת כתיב ב-"${text}". למה התכוונת?`}),
    ...[...s,text].map(x=>btn(x===text?`להשאיר ${x}`:x,()=>{note.replaceChildren();put(x)}))));
