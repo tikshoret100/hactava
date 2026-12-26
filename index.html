@@ -27,7 +27,7 @@ input{border-color:#62c4ea;border-radius:14px}
 </style></head><body><main id="app"></main>
 <script type="module">
 import{initializeApp}from'https://www.gstatic.com/firebasejs/13.0.0/firebase-app.js';
-import{initializeFirestore,persistentLocalCache,doc,setDoc,onSnapshot,deleteField}from'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
+import{initializeFirestore,persistentLocalCache,doc,getDoc,setDoc,onSnapshot,deleteField}from'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 const KEY='dictation-v1',app=document.getElementById('app');
 // כל השמירה עוברת דרך load ו-save, כדי לחבר ענן בהמשך
 let db={users:[]},user,dict,draft,quiz,view,ref,synced={};
@@ -67,9 +67,22 @@ function connect(code){
  },()=>{stop();screen('אין גישה לענן',el('p',{textContent:'צריך לבדוק את כללי ההרשאה ב-Firebase ואז לטעון את הדף מחדש.'}))});
 }
 function login(){
+ const msg=el('p',{className:'bad'});
+ async function enter(isNew){
+  const c=code.value.trim().toLowerCase();
+  if(c.length<8||c.includes('/')){msg.textContent='הקוד צריך לפחות 8 תווים, בלי /';return}
+  msg.textContent='בודק…';
+  try{
+   const r=doc(store,'families',c),found=(await getDoc(r)).exists();
+   if(isNew&&found){msg.textContent='הקוד הזה כבר תפוס. בחרו קוד אחר.';return}
+   if(!isNew&&!found){msg.textContent='לא נמצא קוד כזה. בדקו את ההקלדה.';return}
+   if(isNew)await setDoc(r,{created:Date.now()});
+   keepLocal('family-code',c);connect(c);
+  }catch(e){msg.textContent='אין חיבור לענן. בדקו את האינטרנט ואת כללי ההרשאה.'}
+ }
  const code=el('input',{placeholder:'לפחות 8 תווים',dir:'auto'});
- screen('קוד משפחתי',el('p',{textContent:'מקלידים את אותו קוד בכל המכשירים.'}),code,
-  row(btn('כניסה',()=>{const c=code.value.trim().toLowerCase();if(c.length>=8&&!c.includes('/')){keepLocal('family-code',c);connect(c)}},'go'),
+ screen('קוד משפחתי',el('p',{textContent:'בפעם הראשונה יוצרים קוד. בשאר המכשירים נכנסים עם אותו קוד.'}),code,msg,
+  row(btn('כניסה עם קוד קיים',()=>enter(false),'go'),btn('יצירת קוד חדש',()=>enter(true),'go'),
    btn('בינתיים בלי ענן',()=>{try{db=JSON.parse(local('dictation-v1'))||db}catch(e){}home()})));
 }
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
