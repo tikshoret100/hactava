@@ -23,6 +23,7 @@ button:active{transform:translateY(3px);box-shadow:none}
 input{border-color:#62c4ea;border-radius:14px}
 .row{border-bottom:2px dashed #d9ccf5}
 .deco{position:fixed;font-size:3rem;font-weight:600;opacity:.75;pointer-events:none;user-select:none}
+.row.new{background:#fff1b8;border-radius:14px;padding:8px}.row small{width:100%}.tile{font-size:1.5rem;min-width:52px}.big{font-size:2rem;text-align:center;letter-spacing:3px}
 </style></head><body><main id="app"></main>
 <script>
 const KEY='dictation-v1',app=document.getElementById('app');
@@ -84,10 +85,10 @@ function edit(d){
  function paint(){words.replaceChildren(...draft.words.map((w,i)=>{
   const en=el('input',{value:w.en,dir:'ltr',placeholder:'English',oninput:()=>w.en=en.value});
   const he=el('input',{value:w.he,placeholder:'עברית',oninput:()=>w.he=he.value});
-  return row(el('span',{className:'grow'},en),el('span',{className:'grow'},he),btn('✕',()=>{draft.words.splice(i,1);paint()}))}))}
+  const r=row(el('span',{className:'grow'},en),el('span',{className:'grow'},he),btn('✕',()=>{draft.words.splice(i,1);paint()}),w.isNew?el('small',{textContent:'וודאו שהתרגום מדויק'}):null);if(w.isNew)r.classList.add('new');return r}))}
  async function put(text){
   const w=isHe(text)?{he:text,en:''}:{en:text,he:''};
-  draft.words.push(w);paint();note.textContent='מתרגם…';
+  draft.words.forEach(x=>delete x.isNew);w.isNew=true;draft.words.unshift(w);paint();note.textContent='מתרגם…';
   try{const t=await translate(text);if(isHe(text))w.en=w.en||t.toLowerCase();else w.he=w.he||t;note.textContent='כדאי לבדוק את התרגום. אפשר לכתוב כמה תשובות עם פסיק.'}
   catch(e){note.textContent='התרגום האוטומטי לא זמין כרגע, אפשר להשלים ידנית.'}
   paint();
@@ -103,31 +104,79 @@ function edit(d){
   row(btn('שמירה',()=>{
    draft.words=draft.words.filter(w=>w.en.trim()||w.he.trim());
    if(!draft.words.length||draft.words.some(w=>!w.en.trim()||!w.he.trim())){note.textContent='צריך לפחות מילה אחת, ובכל מילה גם אנגלית וגם עברית.';paint();return}
-   draft.name=draft.name.trim()||'הכתבה '+new Date().toLocaleDateString('he-IL');
+   draft.words.forEach(x=>delete x.isNew);draft.name=draft.name.trim()||'הכתבה '+new Date().toLocaleDateString('he-IL');
    const i=user.dicts.findIndex(x=>x.id===draft.id);if(i<0)user.dicts.unshift(draft);else user.dicts[i]=draft;
    save();list()},'go'),btn('ביטול',list)));
+ paint();
 }
 function pick(){
  const boxes=dict.words.map(()=>el('input',{type:'checkbox',checked:true}));
  screen(dict.name,el('p',{textContent:'אילו מילים לתרגל?'}),
   row(btn('לסמן הכול',()=>boxes.forEach(b=>b.checked=true)),btn('לנקות',()=>boxes.forEach(b=>b.checked=false))),
   ...dict.words.map((w,i)=>el('label',{className:'row'},boxes[i],el('bdi',{textContent:w.en}),el('span',{textContent:w.he}))),
-  row(btn('להתחיל',()=>{const w=dict.words.filter((_,i)=>boxes[i].checked);if(w.length)start(w)},'go'),btn('חזרה',list)));
+  row(btn('להתחיל',()=>{const w=dict.words.filter((_,i)=>boxes[i].checked);if(w.length)start(w)},'go'),btn('חזרה',list)),
+  el('p',{textContent:'או לשחק:'}),row(...[['🧩 זוגות',pairs],['✏️ אותיות חסרות',w=>spell(w,'missing')],['🔀 בלגן אותיות',w=>spell(w,'scramble')]].map(([t,f])=>btn(t,()=>{const w=dict.words.filter((_,i)=>boxes[i].checked);if(w.length)f(shuffle(w))}))));
 }
-function say(t){if(!window.speechSynthesis)return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='en-US';u.rate=.8;speechSynthesis.speak(u)}
-function start(words){
- const q=[...words];for(let i=q.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[q[i],q[j]]=[q[j],q[i]]}
- quiz={q,i:0,a:[]};ask();
+function say(t,rate=.8){if(!window.speechSynthesis)return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='en-US';u.rate=rate;
+ const v=speechSynthesis.getVoices().filter(v=>v.lang.replace('_','-')==='en-US');
+ const best=v.find(v=>/Google|Samantha|Natural/.test(v.name));if(best)u.voice=best;speechSynthesis.speak(u)}
+function shuffle(a){const q=[...a];for(let i=q.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[q[i],q[j]]=[q[j],q[i]]}return q}
+// במחשב: תיקון אוטומטי של הקלדה כשהמקלדת בשפה הלא נכונה
+const HEB="/'קראטוןםפשדגכעיחלךףזסבהנמצתץ",ENG="qwertyuiopasdfghjkl;zxcvbnm,.";
+function fixLang(input,toEn){
+ const note=el('small');
+ input.oninput=()=>{const v=input.value,wrong=(toEn?/[\u05d0-\u05ea]/:/[a-z]/i).test(v);note.textContent='';if(!wrong)return;
+  if(matchMedia('(pointer:fine)').matches)input.value=[...v].map(c=>{const from=toEn?HEB:ENG,i=from.indexOf(toEn?c:c.toLowerCase());return i<0?c:(toEn?ENG:HEB)[i]}).join('');
+  else note.textContent=toEn?'להחליף את המקלדת לאנגלית':'להחליף את המקלדת לעברית'};
+ return note;
 }
+function start(words){quiz={q:shuffle(words),i:0,a:[]};ask()}
 function ask(){
- const w=quiz.q[quiz.i],off={autocomplete:'off',autocapitalize:'off',spellcheck:false};
- const en=el('input',{...off,dir:'ltr',placeholder:'English'}),he=el('input',{...off,placeholder:'בעברית'});
+ const w=quiz.q[quiz.i],old=quiz.a[quiz.i]||{},off={autocomplete:'off',autocapitalize:'off',spellcheck:false};
+ const en=el('input',{...off,dir:'ltr',lang:'en',placeholder:'English',value:old.en||''}),he=el('input',{...off,lang:'he',placeholder:'בעברית',value:old.he||''});
  en.setAttribute('autocorrect','off');
- const next=()=>{quiz.a.push({w,en:en.value,he:he.value});++quiz.i<quiz.q.length?ask():grade()};
+ let hint=old.hint;
+ const tip=el('p',{dir:'rtl'}),showTip=()=>{tip.textContent=`רמז: האות הראשונה היא ${w.en[0]}, ובמילה יש ${w.en.replace(/[^a-z]/gi,'').length} אותיות`};
+ if(hint)showTip();
+ const keep=()=>quiz.a[quiz.i]={w,en:en.value,he:he.value,hint};
+ const next=()=>{keep();++quiz.i<quiz.q.length?ask():grade()};
  en.onkeydown=e=>{if(e.key==='Enter')he.focus()};he.onkeydown=e=>{if(e.key==='Enter')next()};
- screen(`מילה ${quiz.i+1} מתוך ${quiz.q.length}`,row(btn('🔊 להשמיע שוב',()=>{say(w.en);en.focus()})),
-  el('p',{},en),el('p',{},he),row(btn(quiz.i+1<quiz.q.length?'המילה הבאה':'סיום',next,'go'),btn('יציאה',list)));
+ screen(`מילה ${quiz.i+1} מתוך ${quiz.q.length}`,
+  row(btn('🔊 להשמיע',()=>{say(w.en);en.focus()}),btn('🐢 לאט',()=>{say(w.en,.45);en.focus()}),btn('💡 רמז',()=>{hint=true;showTip()})),tip,
+  el('p',{},en,fixLang(en,true)),el('p',{},he,fixLang(he,false)),
+  row(quiz.i?btn('למילה הקודמת',()=>{keep();quiz.i--;ask()}):null,btn(quiz.i+1<quiz.q.length?'המילה הבאה':'סיום',next,'go'),btn('יציאה',list)));
  say(w.en);en.focus();
+}
+function done(){screen('כל הכבוד! 🎉',row(btn('לשחק או לתרגל שוב',pick,'go'),btn('להכתבות שלי',list)))}
+function pairs(words){
+ const batch=words.slice(0,6),rest=words.slice(6);let sel,left=batch.length;
+ const msg=el('p',{textContent:'לוחצים על מילה באנגלית ואז על התרגום שלה'});
+ const ens=batch.map(w=>{const b=btn(w.en,()=>{sel?.b.classList.remove('go');sel={w,b};b.classList.add('go');say(w.en)},'grow');return b});
+ const hes=shuffle(batch).map(w=>{const b=btn(w.he,()=>{if(!sel){msg.textContent='קודם בוחרים מילה באנגלית';return}
+  if(clean(sel.w.he)!==clean(w.he)){msg.textContent='כמעט! נסו שוב';return}
+  sel.b.disabled=b.disabled=true;sel.b.classList.remove('go');sel.b.style.opacity=b.style.opacity=.35;sel=null;msg.textContent='נכון! ⭐';
+  if(!--left)setTimeout(()=>rest.length?pairs(rest):done(),700)},'grow');return b});
+ screen('זוגות',msg,...shuffle(ens).map((b,i)=>row(b,hes[i])),row(btn('יציאה',pick)));
+}
+function spell(words,mode,i=0){
+ const w=words[i],t=w.en.toLowerCase().trim(),msg=el('p'),body=el('div');let answer;
+ const check=()=>{if(clean(answer())===clean(t)){msg.textContent='נכון! ⭐';say(w.en);setTimeout(()=>i+1<words.length?spell(words,mode,i+1):done(),900)}else msg.textContent='כמעט! נסו שוב'};
+ if(mode==='missing'){
+  const spots=shuffle([...t].map((c,j)=>j).filter(j=>/[a-z]/.test(t[j]))).sort((a,b)=>/[aeiou]|gh/.test(t[b])-/[aeiou]|gh/.test(t[a])).slice(0,Math.max(1,Math.round(t.length/3)));
+  const input=el('input',{dir:'ltr',autocapitalize:'off',autocomplete:'off',spellcheck:false,placeholder:'כתבו את כל המילה',onkeydown:e=>{if(e.key==='Enter')check()}});
+  answer=()=>input.value;
+  body.append(el('p',{className:'big',dir:'ltr',textContent:[...t].map((c,j)=>spots.includes(j)?'_':c).join('')}),input,fixLang(input,true));
+ }else{
+  let mix=shuffle([...t]);for(let k=0;k<9&&mix.join('')===t;k++)mix=shuffle(mix);
+  const out=el('p',{className:'big',dir:'ltr',textContent:'…'});let used=[];
+  const paint=()=>out.textContent=used.map(b=>b.dataset.c).join('')||'…';
+  answer=()=>used.map(b=>b.dataset.c).join('');
+  const tiles=mix.map(c=>{const b=btn(c===' '?'␣':c,()=>{used.push(b);b.disabled=true;b.style.opacity=.3;paint()},'tile');b.dataset.c=c;return b});
+  body.append(out,el('div',{className:'row',dir:'ltr'},...tiles),row(btn('מחיקת אות',()=>{const b=used.pop();if(b){b.disabled=false;b.style.opacity=1;paint()}})));
+ }
+ screen(`${mode==='missing'?'אותיות חסרות':'בלגן אותיות'} ${i+1}/${words.length}`,el('p',{textContent:w.he}),row(btn('🔊 להשמיע',()=>say(w.en)),btn('🐢 לאט',()=>say(w.en,.45))),body,msg,
+  row(btn('בדיקה',check,'go'),btn('דילוג',()=>i+1<words.length?spell(words,mode,i+1):done()),btn('יציאה',pick)));
+ say(w.en);
 }
 const clean=s=>s.toLowerCase().replace(/[\u0591-\u05c7"'׳״.!?]/g,'').replace(/[-־\s]+/g,' ').trim();
 const match=(given,right)=>right.split(/[,\/]/).map(clean).filter(Boolean).includes(clean(given));
@@ -141,7 +190,7 @@ function results(){
   x[ok]?null:el('div',{},'נכון: ',el('bdi',{textContent:x.w[k]})),
   x[ok]?null:btn('התשובה שלי נכונה',()=>{x[ok]=true;results()}));
  screen('התוצאות',el('div',{className:'score',dir:'ltr',textContent:score+'/100'}),
-  ...a.map(x=>row(part(x,'en','okEn'),part(x,'he','okHe'))),
+  ...a.map(x=>row(part(x,'en','okEn'),part(x,'he','okHe'),x.hint?el('small',{textContent:'💡 עם רמז'}):null)),
   row(btn('שוב את כל המבחן',()=>start(a.map(x=>x.w)),'go'),wrong.length?btn('רק המילים שטעיתי בהן',()=>start(wrong),'go'):null,btn('להכתבות שלי',list)));
 }
 [...'ABCDEFGH','⭐','🌈','🎈','📚'].forEach((c,i)=>{const d=el('span',{className:'deco',textContent:c,ariaHidden:'true'});
